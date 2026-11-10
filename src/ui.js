@@ -3417,8 +3417,67 @@ if (agingTable) {
 const agingAll = $('aging-all')
 if (agingAll) agingAll.onclick = openAgingAll
 document.addEventListener('click', async (event) => {
+  const batchBtn = event.target.closest('[data-batch-all-decide]')
+  if (batchBtn) {
+    const decision = batchBtn.dataset.batchAllDecide
+    if (batchBtn.disabled) return
+    const allButtons = document.querySelectorAll('#modal-body [data-batch-all-decide], #modal-body [data-kpi-decide], #modal-body [data-conn-approve], #modal-body [data-conn-deny], [data-quick-decide]')
+    allButtons.forEach((b) => { b.disabled = true })
+    const pendingList = ((app.data && app.data.pending) || []).slice()
+    const connList = pendingConnections().slice()
+    toast(decision === 'deny' ? '正在批量拒绝…' : '正在批量批准…')
+    try {
+      const promises = []
+      for (const p of pendingList) {
+        promises.push(api('/api/pending/decide', { method: 'POST', body: JSON.stringify({ id: p.id, decision }) }).catch((e) => e))
+      }
+      for (const c of connList) {
+        const body = decision === 'deny'
+          ? { id: c.id, decision: 'deny' }
+          : { id: c.id, decision: 'approve', all: true, plaintextAllowed: false, duration: decision === 'once' ? '1h' : (decision === 'always' ? 'permanent' : '24h') }
+        promises.push(api('/api/connections/decide', { method: 'POST', body: JSON.stringify(body) }).catch((e) => e))
+      }
+      await Promise.all(promises)
+      show('modal', false)
+      toast(decision === 'deny' ? '已全部拒绝' : '已全部批准')
+      await loadAll()
+    } catch (error) {
+      toast(error.message, true)
+      allButtons.forEach((b) => { b.disabled = false })
+    }
+    return
+  }
   const button = event.target.closest('[data-kpi-decide]'); if (!button) return
-  try { await api('/api/pending/decide', { method: 'POST', body: JSON.stringify({ id: button.dataset.id, decision: button.dataset.decision }) }); show('modal', false); await loadAll(); toast('已处理') } catch (error) { toast(error.message, true) }
+  const card = button.closest('[data-pending-card]')
+  const rowButtons = card ? card.querySelectorAll('button') : [button]
+  rowButtons.forEach((b) => { b.disabled = true })
+  try {
+    await api('/api/pending/decide', { method: 'POST', body: JSON.stringify({ id: button.dataset.id, decision: button.dataset.decision }) })
+    if (card) {
+      card.style.transition = 'opacity 180ms ease, transform 180ms ease'
+      card.style.opacity = '0'
+      card.style.transform = 'translateY(-4px)'
+      setTimeout(() => {
+        card.remove()
+        const remaining = document.querySelectorAll('#modal-body [data-pending-card], #modal-body [data-conn-card]')
+        if (!remaining.length) {
+          show('modal', false)
+          toast('待审批已全部处理完毕')
+        } else {
+          const batchSpan = document.querySelector('#pending-batch-bar span')
+          if (batchSpan) batchSpan.textContent = '待处理共 ' + remaining.length + ' 项'
+          toast(button.dataset.decision === 'deny' ? '已拒绝' : '已批准')
+        }
+      }, 180)
+    } else {
+      show('modal', false)
+      toast('已处理')
+    }
+    loadAll().catch(() => {})
+  } catch (error) {
+    rowButtons.forEach((b) => { b.disabled = false })
+    toast(error.message, true)
+  }
 })
 $('pending-box').addEventListener('click', async (event) => {
   const batchApprove = event.target.closest('#batch-approve')
@@ -5255,7 +5314,15 @@ function waitedLabel(createdAt) {
 // Rows show who asked, which item and how long it has waited; the buttons are
 // the duration the approver grants, so one click settles the request here.
 function noticeApproveHtml(pendingUnread) {
-  const rows = pendingUnread.slice(0, 2).map((item) => {
+  const batchRow = pendingUnread.length >= 2
+    ? '<div style="display:flex;align-items:center;justify-content:space-between;padding:4px 0 6px;margin-bottom:4px;border-bottom:1px dashed var(--hair);font-size:11px">'
+      + '<span style="color:var(--ink-2);font-weight:600">共 ' + pendingUnread.length + ' 条待审批</span>'
+      + '<div style="display:flex;gap:4px">'
+      + '<button type="button" class="small primary" data-batch-all-decide="24h" style="padding:1px 8px;font-size:11px">全部批准 24h</button>'
+      + '<button type="button" class="small danger" data-batch-all-decide="deny" style="padding:1px 8px;font-size:11px">全部拒绝</button>'
+      + '</div></div>'
+    : ''
+  const rows = batchRow + pendingUnread.slice(0, 2).map((item) => {
     const entry = item.entry || {}
     const isConnection = item.variant === 'connection'
     const who = isConnection ? (entry.agent || 'Agent') : pendingAgentLabel(entry)
@@ -5421,8 +5488,9 @@ function renderNoticeBar() {
   }
   render()
   if (noticeTimer) clearInterval(noticeTimer)
-  if (!pendingUnread.length && items.length > 1) {
-    noticeTimer = setInterval(() => { noticeIndex += 1; render() }, 4000)
+  // When there are no pending approval requests, keep the notice static instead of flashing every 4s
+  if (pendingUnread.length > 1) {
+    noticeTimer = setInterval(() => { noticeIndex += 1; render() }, 6000)
   }
 }
 // The sheet behind the approvals counter (KPI card and banner) and behind
@@ -5435,11 +5503,21 @@ function openNotices() {
 function openPendingSheet() {
   const pending = (app.data && app.data.pending) || []
   const connections = pendingConnections()
-  const secretBody = pending.map((entry) => '<div style="border:1px solid var(--line);border-radius:10px;padding:10px;margin-bottom:8px">'
+  const total = pending.length + connections.length
+  const batchToolbar = total >= 2
+    ? '<div id="pending-batch-bar" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 12px;margin-bottom:12px;background:var(--fill);border-radius:10px;flex-wrap:wrap">'
+      + '<span style="font-size:12px;font-weight:600;color:var(--ink-1)">待处理共 ' + total + ' 项</span>'
+      + '<div style="display:flex;gap:6px;flex-wrap:wrap">'
+      + '<button type="button" class="small primary" data-batch-all-decide="24h">全部批准 24 小时</button>'
+      + '<button type="button" class="small" data-batch-all-decide="once">全部仅本次</button>'
+      + '<button type="button" class="small danger" data-batch-all-decide="deny">全部拒绝</button>'
+      + '</div></div>'
+    : ''
+  const secretBody = pending.map((entry) => '<div data-pending-card="' + esc(entry.id) + '" style="border:1px solid var(--line);border-radius:10px;padding:10px;margin-bottom:8px">'
     + pendingDetailHtml(entry)
     + '<div class="row" style="margin-top:8px"><button class="small primary" data-kpi-decide data-id="' + esc(entry.id) + '" data-decision="once">仅本次</button><button class="small" data-kpi-decide data-id="' + esc(entry.id) + '" data-decision="24h">24 小时</button><button class="small" data-kpi-decide data-id="' + esc(entry.id) + '" data-decision="always">永久</button><button class="small danger" data-kpi-decide data-id="' + esc(entry.id) + '" data-decision="deny">拒绝</button></div></div>').join('')
   const body = (connections.length || pending.length)
-    ? connections.map(connectionApprovalHtml).join('') + secretBody
+    ? batchToolbar + connections.map(connectionApprovalHtml).join('') + secretBody
     : '<div class="hint">暂无待审批请求</div>'
   openModal('待审批队列', body)
   wirePendingSheet()
