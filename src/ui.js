@@ -5418,8 +5418,7 @@ async function askNotifyFromBar() {
   renderNoticeBar()
   if (permission === 'granted') {
     toast('桌面通知已开启：审批出现时会提醒你')
-    wireCommandPalette()
-  startPendingPolling()
+    startPendingPolling()
     // The permission was just granted inside a user gesture, so subscribing the
     // service worker now needs no second prompt. Without it the notification
     // only fires while this tab is open.
@@ -5569,15 +5568,15 @@ function wireCommandPalette() {
   ]
 
   function openPalette() {
-    palette.classList.remove('hidden')
+    show('cmd-palette', true)
     input.value = ''
     activeIndex = 0
     render()
-    setTimeout(() => input.focus(), 50)
+    setTimeout(() => input.focus(), 60)
   }
 
   function closePalette() {
-    palette.classList.add('hidden')
+    show('cmd-palette', false)
   }
 
   function render() {
@@ -5677,11 +5676,14 @@ function wireCommandPalette() {
   if (closeBtn) closeBtn.onclick = closePalette
   palette.onclick = (e) => { if (e.target === palette) closePalette() }
 
-  document.addEventListener('keydown', (e) => {
-    if ((e.metaKey || e.ctrlKey) && (e.key === 'k' || e.key === 'K')) {
+  window.addEventListener('keydown', (e) => {
+    const isK = e.key === 'k' || e.key === 'K' || e.code === 'KeyK'
+    if ((e.metaKey || e.ctrlKey) && isK) {
       e.preventDefault()
       if (palette.classList.contains('hidden')) openPalette()
       else closePalette()
+    } else if (e.key === 'Escape' && !palette.classList.contains('hidden')) {
+      closePalette()
     }
   })
 }
@@ -7612,6 +7614,7 @@ async function disable2fa() {
 // Replaced by the create modal (openAgentCreate). Kept as a thin alias so any
 // stale inline handler still works.
 async function createAgent() { openAgentCreate() }
+wireCommandPalette()
 boot()
 loadVersion()
 ${DURATION_SLIDER_JS}
