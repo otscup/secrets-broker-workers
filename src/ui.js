@@ -1112,15 +1112,21 @@ nav button{display:inline-flex;align-items:center;gap:6px}
 body.page-open{overflow:hidden}
 @media (min-width:1000px){
 body.page-open{overflow:auto}
-body.page-open #item-page{left:auto;right:0;width:min(680px,54vw);border-left:1px solid var(--separator);box-shadow:-1px 0 30px rgba(0,0,0,.07)}
+body.page-open #item-page{left:auto;right:0;width:clamp(520px,45vw,760px);border-left:1px solid var(--hair);box-shadow:-8px 0 32px rgba(0,0,0,.12),-1px 0 0 var(--hair);transition:transform .28s cubic-bezier(.16,1,.3,1)}
 body.page-open .page-back{visibility:hidden;pointer-events:none}
 body.page-open #item-page-close{display:flex}
-body.page-open .wrap{max-width:none;padding-right:calc(min(680px,54vw) + var(--sp-3))}
+body.page-open .wrap{max-width:1800px;padding-right:calc(clamp(520px,45vw,760px) + var(--sp-4));transition:padding-right .28s cubic-bezier(.16,1,.3,1)}
 body.page-open #view-items .row{display:flex;flex-wrap:wrap;gap:var(--sp-2);align-items:center}
-body.page-open #view-items .row>input{flex:1 1 100%;min-width:0}
+body.page-open #view-items .row>input{flex:1 1 200px;min-width:140px}
 body.page-open #view-items .row>#item-filter{flex:0 0 auto}
 body.page-open #view-items .row>button{min-width:0;padding:0 var(--sp-2);font-size:var(--text-body)}
+body.page-open #item-page .page-nav{position:sticky;top:0;z-index:5;background:color-mix(in srgb,var(--surface) 88%,transparent);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);border-bottom:1px solid var(--separator)}
+body.page-open #item-page-close:hover{background:var(--fill-2);transform:scale(1.06)}
 }
+@media (min-width:1440px){
+.wrap{max-width:1380px}
+}
+html[data-theme="dark"] body.page-open #item-page{box-shadow:-12px 0 40px rgba(0,0,0,.5),-1px 0 0 rgba(255,255,255,.08)}
 .kv>span{flex:0 0 auto}
 .kv>b{margin-left:auto;text-overflow:ellipsis}
 .card.edit-only{display:none}
@@ -1457,8 +1463,12 @@ html[data-theme="dark"] nav button.active{background:transparent;color:var(--ink
 .ios-row{min-height:60px;padding:10px 14px;gap:12px;transition:background-color var(--dur-fade) var(--ease),transform var(--dur-fade) var(--ease)}
 .ios-row+.ios-row::before{left:calc(14px + var(--ios-lead) + 36px + 12px)}
 .ios-row:hover{background:var(--surface-2)}
-.ios-row.current{background:var(--brand-soft)}
+.ios-row.current{background:var(--brand-soft);position:relative}
 .ios-row.current::after{content:"";position:absolute;left:0;top:8px;bottom:8px;width:3px;border-radius:0 3px 3px 0;background:var(--brand)}
+@media (min-width:1000px){
+.ios-row.current{background:color-mix(in srgb,var(--brand) 12%,var(--surface))!important;box-shadow:inset 3px 0 0 var(--brand)}
+.ios-row.current::before{content:"";position:absolute;right:0;top:50%;transform:translateY(-50%);width:0;height:0;border-top:6px solid transparent;border-bottom:6px solid transparent;border-right:6px solid var(--hair);z-index:2}
+}
 .ios-ico{width:36px;height:36px;border-radius:var(--r-control);border:1px solid var(--hair)}
 .ios-title{font-size:15px;line-height:20px;font-weight:600;color:var(--ink-1)}
 .ios-title b{font-weight:600}
@@ -1844,7 +1854,7 @@ ${DURATION_SLIDER_CSS}</style></head><body><div class="wrap">
 <div id="app-version" class="app-version" aria-live="polite">版本未知</div>
 </div>
 <div id="toast" class="toast" role="status" aria-live="polite" aria-atomic="true"></div><div id="live-alert" class="sr-only" role="alert"></div>
-<section id="item-page" class="page hidden" tabindex="-1" aria-label="条目详情"><div class="page-nav"><button class="page-back" id="item-page-back" aria-label="返回"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"></path></svg>返回</button><div class="page-title" id="item-page-title"></div><button class="page-action" id="item-page-edit">编辑</button><button class="page-close" id="item-page-close" aria-label="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg></button></div><div class="page-state" id="item-page-state" role="status" aria-live="polite"></div><div class="page-body" id="item-page-body"></div></section><div id="cmd-palette" class="modal hidden" role="dialog" aria-modal="true" aria-label="快捷指令面板">
+<section id="item-page" class="page hidden" tabindex="-1" aria-label="条目详情"><div class="page-nav"><button class="page-back" id="item-page-back" aria-label="返回"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"></path></svg>返回</button><div class="page-title" id="item-page-title"></div><button class="page-action" id="item-page-edit">编辑</button><button class="page-close" id="item-page-close" aria-label="关闭" title="关闭详情 (ESC)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg></button></div><div class="page-state" id="item-page-state" role="status" aria-live="polite"></div><div class="page-body" id="item-page-body"></div></section><div id="cmd-palette" class="modal hidden" role="dialog" aria-modal="true" aria-label="快捷指令面板">
 <div class="card" style="max-width:540px;width:100%;padding:0;overflow:hidden;border-radius:14px;box-shadow:0 24px 60px rgba(0,0,0,.35)">
 <div style="display:flex;align-items:center;gap:10px;padding:12px 14px;border-bottom:1px solid var(--line);background:var(--card)">
 <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" style="color:var(--ink-2);flex:0 0 auto"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5" stroke-linecap="round"/></svg>
@@ -5682,8 +5692,37 @@ function wireCommandPalette() {
       e.preventDefault()
       if (palette.classList.contains('hidden')) openPalette()
       else closePalette()
-    } else if (e.key === 'Escape' && !palette.classList.contains('hidden')) {
-      closePalette()
+    } else if (e.key === 'Escape') {
+      if (!palette.classList.contains('hidden')) {
+        closePalette()
+      } else if (document.body.classList.contains('page-open')) {
+        const modal = $('modal')
+        const ask = document.querySelector('.ask')
+        if ((!modal || modal.classList.contains('hidden')) && !ask) {
+          requestCloseItemPage()
+        }
+      }
+    } else if (document.body.classList.contains('page-open') && (typeof editor === 'undefined' || !editor.editing)) {
+      const tag = document.activeElement ? document.activeElement.tagName : ''
+      if (!['INPUT', 'TEXTAREA', 'SELECT'].includes(tag)) {
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+          const rows = Array.from(document.querySelectorAll('#items-box .ios-row'))
+          if (rows.length > 1) {
+            const curIdx = rows.findIndex((r) => r.classList.contains('current'))
+            const delta = e.key === 'ArrowDown' ? 1 : -1
+            let nextIdx = curIdx + delta
+            if (curIdx === -1) nextIdx = 0
+            if (nextIdx >= 0 && nextIdx < rows.length) {
+              e.preventDefault()
+              const main = rows[nextIdx].querySelector('[data-item-menu]')
+              if (main) {
+                rows[nextIdx].scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+                main.click()
+              }
+            }
+          }
+        }
+      }
     }
   })
 }

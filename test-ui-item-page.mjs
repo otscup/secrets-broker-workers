@@ -121,6 +121,10 @@ let stateLoads = 0
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://127.0.0.1')
   if (req.method === 'POST') {
+    if (url.pathname === '/api/secret/reveal') {
+      res.writeHead(428, { 'content-type': 'application/json' })
+      return res.end(JSON.stringify({ error: 'second factor required' }))
+    }
     writes.push(url.pathname)
     let body = ''
     for await (const chunk of req) body += chunk
