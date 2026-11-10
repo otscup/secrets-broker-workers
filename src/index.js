@@ -15,6 +15,16 @@ import { generateVapid } from './webpush.js'
 import { buildPushPayload } from '@block65/webcrypto-web-push'
 import { scrubSecret } from './redact.js'
 import { verifyGatewayJwt, federatedAgent } from './federation.js'
+import { handleEgressProxy } from './proxy.js'
+import {
+  AUDIT_RED_EVENTS, AUDIT_EVENT_GROUPS, auditEventMatches, parseAuditBound,
+  LEGACY_AUDIT_LIMIT, CONSOLE_STATE_AUDIT_LIMIT, AUDIT_INSERT, AUDIT_SELECT,
+  auditRecord as baseAuditRecord, auditParams as baseAuditParams,
+  addAudit as baseAddAudit, auditEntryFromRow, stripAuditIndex,
+  maskAuditRow as baseMaskAuditRow, filterAuditRows, auditDedupeKey,
+  mergeLegacyAudit, recentAuditEntries, auditEntriesSince,
+  migrateLegacyAudit as baseMigrateLegacyAudit, queryAuditPage as baseQueryAuditPage,
+} from './audit.js'
 // The worker's version has exactly one editable source: package.json. This
 // module mirrors it because the Miniflare suites cannot load a JSON module
 // (see src/version.js), and the endpoint reports it so an operator can match a
@@ -54,38 +64,6 @@ const storageFailure = (error, status = 500) => {
 const nowIso = () => new Date().toISOString()
 // Long polls and the CLI helper both need this; Workers exposes setTimeout.
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
-
-// Audit is searched and exported on the server. These groups mirror the
-// console's own grouping so a filter means the same thing on both sides; a
-// trailing .* is a prefix, matching the UI's rule rather than a second dialect.
-const AUDIT_RED_EVENTS = ['secret.read-noapproval', 'access.denied', 'secret.read-deny', 'secret.write-deny', 'grant.revoke', 'fill.redeem-deny', 'credential.cancel', 'policy.shadow-mismatch', 'admin.login-fail']
-const AUDIT_EVENT_GROUPS = {
-  read: ['secret.read', 'secret.read-deny', 'secret.read-noapproval'],
-  blocked: ['access.denied'],
-  grant: ['grant.share', 'grant.revoke', 'grant.expire', 'grant.extend', 'request.approve', 'request.deny', 'request.auto-approve', 'request.create'],
-  ai: ['ai.ask', 'telegram.*'],
-  login: ['admin.login', 'admin.login-fail', 'admin.oidc-login', 'admin.origin-mismatch', 'vault.unlock', 'vault.lock', 'vault.oidc-unlock'],
-  item: ['item.create', 'item.update', 'item.delete', 'item.rotate', 'item.rotate.restore', 'item.rotate.purge', 'item.expiry.update', 'fill-policy.update', 'use-policy.update', 'plaintext-read-policy.update'],
-  oauth: ['oauth.*', 'fill.*'],
-  connection: ['connection.request', 'connection.approve', 'connection.deny', 'connection.expire', 'connection.access-deny', 'connection.update', 'connection.revoke'],
-  risk: AUDIT_RED_EVENTS,
-}
-function auditEventMatches(kinds, event) {
-  const text = String(event ?? '')
-  return (kinds ?? []).some((kind) => (kind.endsWith('.*') ? text.startsWith(kind.slice(0, -1)) : text === kind))
-}
-// Accepts epoch millis or any Date.parse-able string. A date-only upper bound
-// means the whole day, which is what someone picking 2026-03-05 expects.
-function parseAuditBound(value, endOfDay) {
-  const text = String(value ?? '').trim()
-  if (!text) return null
-  const numeric = Number(text)
-  if (Number.isFinite(numeric) && numeric > 0) return numeric
-  const date = new Date(text)
-  if (Number.isNaN(date.getTime())) return null
-  if (endOfDay && /^\d{4}-\d{2}-\d{2}$/.test(text)) date.setHours(23, 59, 59, 999)
-  return date.getTime()
-}
 
 const emptyState = () => ({ agents: {}, policies: {}, grants: {}, pending: {}, audit: [], settings: { notifications: {} } })
 
@@ -1444,246 +1422,13 @@ async function updateState(env, mutate) {
   throw new Error('state write conflict: too many concurrent updates')
 }
 
-// Audit is a log, not part of the state document. One INSERT in D1 replaces the
-// whole-state CAS write, so a read that has already spent its capability can no
-// longer turn into a 500 because the log write lost a race. Best-effort by
-// design: losing one log line must never fail the operation it describes.
-const LEGACY_AUDIT_LIMIT = 500
-// /api/state is polled every 30s by every open console and also feeds the home
-// page; it used to embed all 500 entries (~70 KB per poll). The console renders
-// only the newest rows, and the log page pages the full history through
-// /api/audit, so the embedded list is capped at what a screen can show.
-// buildReminders below still reads the full window: trimming that would make
-// it report active agents as "never read".
-const CONSOLE_STATE_AUDIT_LIMIT = 20
-const AUDIT_INSERT = 'INSERT INTO audit_v2 (at, event, subject, detail) VALUES (?, ?, ?, ?)'
-const AUDIT_SELECT = 'SELECT detail FROM audit_v2'
-
-function auditRecord(entry) {
-  return { ...entry, time: entry?.time ?? nowIso() }
-}
-
-function auditParams(entry) {
-  const record = auditRecord(entry)
-  const nameMasked = record.name ? maskName(String(record.name)) : null
-  return [record.time, String(record.event ?? ''), record.name == null ? null : String(record.name), JSON.stringify(nameMasked ? { ...record, nameMasked } : record)]
-}
-
-async function addAudit(env, entry) {
-  try {
-    if (!env.VAULT_DB) {
-      // Deployments without the v2 database keep the old in-state trail.
-      return updateState(env, (state) => {
-        state.audit = [auditRecord(entry), ...(state.audit ?? [])].slice(0, LEGACY_AUDIT_LIMIT)
-      })
-    }
-    await env.VAULT_DB.prepare(AUDIT_INSERT).bind(...auditParams(entry)).run()
-  } catch (error) {
-    console.error('audit write failed: ' + String(error?.message ?? error))
-  }
-}
-
-function auditEntryFromRow(row) {
-  try { return JSON.parse(row.detail ?? '{}') } catch { return null }
-}
-
-// nameMasked is an index column, not part of the API contract. Drop it before
-// an entry leaves the server; masked responses add the boolean flag themselves.
-function stripAuditIndex(entry) {
-  if (!entry || !('nameMasked' in entry)) return entry
-  const { nameMasked, ...rest } = entry
-  return rest
-}
-
-function maskAuditRow(entry) {
-  return {
-    ...entry,
-    name: entry.name ? maskName(entry.name) : entry.name,
-    oldName: entry.oldName ? maskName(entry.oldName) : entry.oldName,
-    nameMasked: true,
-  }
-}
-
-function filterAuditRows(rows, { item, agent, kinds, query, fromMs, toMs }) {
-  return rows.filter((entry) => {
-    if (item && String(entry.name ?? '') !== item) return false
-    if (agent && entry.agent !== agent) return false
-    if (kinds && !auditEventMatches(kinds, entry.event)) return false
-    if (query && !['event', 'agent', 'name', 'reason'].some((key) => String(entry[key] ?? '').toLowerCase().includes(query))) return false
-    const at = Date.parse(String(entry.time ?? ''))
-    if (fromMs != null && Number.isFinite(at) && at < fromMs) return false
-    if (toMs != null && Number.isFinite(at) && at > toMs) return false
-    return true
-  })
-}
-
-function auditDedupeKey(entry) {
-  return String(entry?.time ?? '') + '\u0000' + String(entry?.event ?? '') + '\u0000' + String(entry?.name ?? '')
-}
-
-// Merge rows that already live in D1 with entries still waiting in state.audit.
-// The console reads /api/state, which answers from D1 only; on a fresh deploy
-// the legacy entries do not exist there yet, so without this merge the log list
-// (and the item filter it feeds) looks empty until the migration completes.
-// Duplicates are removed by the same time+event+name key the migration uses to
-// clear state.audit, so a partially completed migration cannot double-count.
-function mergeLegacyAudit(rows, state, limit) {
-  const legacy = (state?.audit ?? []).map(stripAuditIndex)
-  if (!legacy.length) return rows
-  const seen = new Set(rows.map(auditDedupeKey))
-  const merged = rows.slice()
-  for (const entry of legacy) {
-    const key = auditDedupeKey(entry)
-    if (seen.has(key)) continue
-    seen.add(key)
-    merged.push(entry)
-  }
-  merged.sort((a, b) => Date.parse(String(b?.time ?? '')) - Date.parse(String(a?.time ?? '')) || 0)
-  return limit < 0 ? merged : merged.slice(0, limit)
-}
-
-// Newest first, bounded. Used by /api/state, reminders, activity and item
-// enrichment, where "recent" is the only thing that matters.
-async function recentAuditEntries(env, state, limit = LEGACY_AUDIT_LIMIT) {
-  if (!env.VAULT_DB) return (state?.audit ?? []).slice(0, limit).map(stripAuditIndex)
-  try {
-    const rows = await env.VAULT_DB.prepare(AUDIT_SELECT + ' ORDER BY id DESC LIMIT ?').bind(limit).all()
-    const entries = (rows.results ?? []).map(auditEntryFromRow).filter(Boolean).map(stripAuditIndex)
-    return mergeLegacyAudit(entries, state, limit)
-  } catch (error) {
-    console.error('audit read failed: ' + String(error?.message ?? error))
-    return (state?.audit ?? []).slice(0, limit).map(stripAuditIndex)
-  }
-}
-
-// Everything since a timestamp, for statistics. The caller has already bounded
-// the window by range, so there is no extra cap here.
-async function auditEntriesSince(env, state, sinceMs) {
-  const legacy = (state?.audit ?? []).filter((entry) => Number.isFinite(Date.parse(String(entry.time ?? '')))).map(stripAuditIndex)
-  if (!env.VAULT_DB) return legacy
-  try {
-    const rows = await env.VAULT_DB.prepare(AUDIT_SELECT + ' WHERE at >= ? ORDER BY id DESC').bind(new Date(sinceMs).toISOString()).all()
-    const entries = (rows.results ?? []).map(auditEntryFromRow).filter(Boolean).map(stripAuditIndex)
-    // Statistics must see the same log as the list: entries still in state.audit
-    // count towards the window until the migration moves them.
-    return mergeLegacyAudit(entries, state, -1)
-      .filter((entry) => {
-        const at = Date.parse(String(entry.time ?? ''))
-        return Number.isFinite(at) && at >= sinceMs
-      })
-  } catch (error) {
-    console.error('audit read failed: ' + String(error?.message ?? error))
-    return legacy.filter((entry) => Date.parse(String(entry.time ?? '')) >= sinceMs)
-  }
-}
-
-// How long a claim may sit before another request treats it as abandoned. Long
-// enough for a slow D1 batch, short enough that a crash does not disable the
-// migration until the next deploy.
-const LEGACY_AUDIT_CLAIM_MS = 5 * 60 * 1000
-// Retries after a partial batch failure must not duplicate the rows that were
-// already written. Matching on the whole record makes this idempotent without a
-// new unique index: an identical legacy entry is the same log line, so skipping
-// it loses nothing.
-const AUDIT_INSERT_LEGACY = 'INSERT INTO audit_v2 (at, event, subject, detail) SELECT ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM audit_v2 WHERE at = ? AND event = ? AND coalesce(subject, \'\') = coalesce(?, \'\') AND detail = ?)'
-
-// The entries in state.audit predate the table. Move them once, oldest first,
-// so the id order still matches the time order; clear only what was inserted.
-// The claim in the DO makes concurrent first requests safe: one migrates, the
-// rest skip instead of writing the same rows again.
-async function migrateLegacyAudit(env, state) {
-  if (!env.VAULT_DB || typeof env.VAULT_DB.batch !== 'function') return
-  const pending = Array.isArray(state?.audit) ? state.audit.slice() : []
-  if (!pending.length) return
-  const claimed = await stateStub(env).fetch('https://state/legacy-audit/claim', {
-    method: 'POST',
-    body: JSON.stringify({ staleMs: LEGACY_AUDIT_CLAIM_MS }),
-  }).then((response) => response.json()).catch(() => null)
-  if (!claimed?.ok) return
-  const key = (entry) => String(entry?.time ?? '') + '\u0000' + String(entry?.event ?? '') + '\u0000' + String(entry?.name ?? '')
-  try {
-    await env.VAULT_DB.batch(pending.slice().reverse().map((entry) => {
-      const params = auditParams(entry)
-      return env.VAULT_DB.prepare(AUDIT_INSERT_LEGACY).bind(...params, ...params)
-    }))
-    const inserted = new Set(pending.map(key))
-    await updateState(env, (next) => {
-      next.audit = (next.audit ?? []).filter((entry) => !inserted.has(key(entry)))
-      next.settings ??= {}
-      next.settings.legacyAuditMigratedAt = nowIso()
-      delete next.settings.legacyAuditMigratingAt
-      return next
-    })
-  } catch (error) {
-    console.error('legacy audit migration failed: ' + String(error?.message ?? error))
-    // Release the claim so the next request can retry immediately instead of
-    // waiting for the stale window. The inserts above are idempotent, so a
-    // partial batch is safe to replay.
-    try {
-      await updateState(env, (next) => {
-        next.settings ??= {}
-        delete next.settings.legacyAuditMigratingAt
-        return next
-      })
-    } catch (releaseError) {
-      console.error('legacy audit claim release failed: ' + String(releaseError?.message ?? releaseError))
-    }
-  }
-}
-
-// Shared by /api/audit (paged) and its CSV export (limit = -1). Filtering lives
-// in SQLite so total/hasMore stay correct without loading the whole log.
-async function queryAuditPage(env, state, options) {
-  const { item, agent, kinds, query, fromMs, toMs, masked, limit, offset } = options
-  // Same paging over the in-state trail. Reached when the deployment has no D1
-  // and, below, when the table is still empty because the legacy migration has
-  // not run yet: an empty table must not read as "no history".
-  const legacyPage = () => {
-    const rows = (state?.audit ?? []).map(stripAuditIndex)
-    const visible = masked ? rows.map(maskAuditRow) : rows
-    const filtered = filterAuditRows(visible, { item, agent, kinds, query, fromMs, toMs })
-    const end = limit < 0 ? filtered.length : offset + limit
-    return { entries: filtered.slice(offset, end), total: filtered.length }
-  }
-  if (!env.VAULT_DB) return legacyPage()
-  try {
-    const where = []
-    const values = []
-    const nameExpr = masked ? "json_extract(detail, '$.nameMasked')" : "json_extract(detail, '$.name')"
-    if (item) { where.push(nameExpr + ' = ?'); values.push(item) }
-    if (agent) { where.push("json_extract(detail, '$.agent') = ?"); values.push(agent) }
-    if (kinds) {
-      const clauses = []
-      const exact = []
-      for (const kind of kinds) {
-        if (kind.endsWith('.*')) { clauses.push('event LIKE ?'); values.push(kind.slice(0, -1) + '%') } else exact.push(kind)
-      }
-      if (exact.length) { clauses.push('event IN (' + exact.map(() => '?').join(', ') + ')'); values.push(...exact) }
-      where.push('(' + clauses.join(' OR ') + ')')
-    }
-    if (query) {
-      const like = '%' + String(query).toLowerCase() + '%'
-      where.push('(lower(event) LIKE ? OR lower(json_extract(detail, \'$.agent\')) LIKE ? OR lower(' + nameExpr + ') LIKE ? OR lower(json_extract(detail, \'$.reason\')) LIKE ?)')
-      values.push(like, like, like, like)
-    }
-    if (fromMs != null) { where.push('at >= ?'); values.push(new Date(fromMs).toISOString()) }
-    if (toMs != null) { where.push('at <= ?'); values.push(new Date(toMs).toISOString()) }
-    const clause = where.length ? ' WHERE ' + where.join(' AND ') : ''
-    const count = await env.VAULT_DB.prepare('SELECT COUNT(*) AS n FROM audit_v2' + clause).bind(...values).first()
-    const total = Number(count?.n ?? 0)
-    // The table exists but has no rows while state.audit still holds the legacy
-    // trail: serve that trail rather than an empty page. Once the migration
-    // clears state.audit this branch stops being reachable.
-    if (total === 0 && Array.isArray(state?.audit) && state.audit.length) return legacyPage()
-    const rows = await env.VAULT_DB.prepare(AUDIT_SELECT + clause + ' ORDER BY id DESC LIMIT ? OFFSET ?').bind(...values, limit, offset).all()
-    const entries = (rows.results ?? []).map(auditEntryFromRow).filter(Boolean)
-      .map((entry) => (masked ? maskAuditRow(stripAuditIndex(entry)) : stripAuditIndex(entry)))
-    return { entries, total }
-  } catch (error) {
-    console.error('audit query failed: ' + String(error?.message ?? error))
-    return { entries: [], total: 0 }
-  }
-}
+// Audit subsystem bridged to src/audit.js
+function auditRecord(entry) { return baseAuditRecord(entry, nowIso) }
+function auditParams(entry) { return baseAuditParams(entry, maskName, nowIso) }
+async function addAudit(env, entry) { return baseAddAudit(env, entry, { updateState, maskName, nowIso }) }
+function maskAuditRow(entry) { return baseMaskAuditRow(entry, maskName) }
+async function migrateLegacyAudit(env, state) { return baseMigrateLegacyAudit(env, state, { stateStub, updateState, maskName, nowIso }) }
+async function queryAuditPage(env, state, options) { return baseQueryAuditPage(env, state, options, { maskName }) }
 
 // The OIDC providers. The old single configuration is exposed as the
 // default provider, so an existing installation keeps working.
@@ -11556,111 +11301,11 @@ const TOOL_META = {
       } catch (error) { return fail(String(error.message ?? error), 500) }
     }
     // ── Egress Secret Proxy (Zero-Leak API Gateway) ─────────────────────
-    // Agents invoke external APIs without seeing the secret in plaintext.
-    // The Worker injects the secret into the request headers, forwards the call,
-    // and logs the outbound dispatch for audit without echoing the value.
     if (url.pathname === '/api/proxy' || url.pathname.startsWith('/api/proxy/')) {
-      const resolved = await resolveAgent(request, env)
-      if (!resolved) return fail('unauthorized', 401)
-      const session = await activeVaultSession(env)
-      if (!session) return fail('vault locked', 423)
-
-      let targetParam = url.searchParams.get('target') || ''
-      if (!targetParam && url.pathname.startsWith('/api/proxy/')) {
-        targetParam = url.pathname.slice('/api/proxy/'.length)
-        if (url.search) targetParam += url.search
-      }
-      if (!targetParam) return fail('target URL required (via ?target=... or /api/proxy/https://...)', 400)
-
-      let targetUrl
-      try {
-        targetUrl = new URL(targetParam)
-      } catch {
-        return fail('invalid target URL', 400)
-      }
-
-      if (targetUrl.protocol !== 'https:') {
-        return fail('only https target URLs are allowed', 400)
-      }
-      if (isPrivateHost(targetUrl.hostname)) {
-        return fail('access to private/local targets is forbidden', 403)
-      }
-
-      const secretName = request.headers.get('x-broker-secret') || url.searchParams.get('secret') || url.searchParams.get('name') || ''
-      if (!secretName) return fail('secret name required (via X-Broker-Secret header or ?secret=...)', 400)
-
-      const admission = await connectionAdmission(env, {
-        state: resolved.state, agentName: resolved.name,
-        account: session.email || resolved.agent.account || '',
-        request, origin: url.origin, plaintextRequested: false, ctx,
+      return handleEgressProxy(request, env, ctx, {
+        resolveAgent, activeVaultSession, connectionAdmission, connectionBlockedPayload,
+        agentAccess, accessRefused, addAudit, isPrivateHost, json, fail,
       })
-      if (!admission.ok) {
-        const blocked = connectionBlockedPayload(admission, url.origin)
-        return json(blocked, admission.status === 'pending' ? 202 : 403)
-      }
-
-      try {
-        const access = await agentAccess(env, {
-          session, agentName: resolved.name, agent: resolved.agent, state: resolved.state,
-          name: secretName, origin: url.origin, ctx, connection: admission.record,
-        })
-        if (access.status === 'pending') {
-          return json({ status: 'pending', requestId: access.requestId, approvalUrl: access.approvalUrl }, 202)
-        }
-        if (accessRefused(access)) {
-          return json({ error: access.error, ...(access.reasonCode ? { reasonCode: access.reasonCode } : {}) }, 403)
-        }
-        if (access.status === 'notfound') return fail(access.error, 404)
-
-        const secretVal = String(access.value || '')
-        const forwardHeaders = new Headers()
-        for (const [key, val] of request.headers.entries()) {
-          const lk = key.toLowerCase()
-          if (lk === 'host' || lk === 'authorization' || lk.startsWith('x-broker-') || lk === 'cf-connecting-ip' || lk === 'cf-ray') continue
-          forwardHeaders.set(key, val)
-        }
-
-        const customHeaderTpl = request.headers.get('x-broker-header') || ''
-        if (customHeaderTpl && customHeaderTpl.includes(':')) {
-          const colonIdx = customHeaderTpl.indexOf(':')
-          const hName = customHeaderTpl.slice(0, colonIdx).trim()
-          const hValTpl = customHeaderTpl.slice(colonIdx + 1).trim()
-          forwardHeaders.set(hName, hValTpl.replace(/\{SECRET\}/gi, secretVal))
-        } else {
-          forwardHeaders.set('authorization', 'Bearer ' + secretVal)
-        }
-
-        const forwardReq = {
-          method: request.method,
-          headers: forwardHeaders,
-          redirect: 'follow',
-        }
-        if (request.method !== 'GET' && request.method !== 'HEAD') {
-          forwardReq.body = request.body
-        }
-
-        const upstreamRes = await fetch(targetUrl.toString(), forwardReq)
-
-        await addAudit(env, {
-          event: 'secret.proxy',
-          agent: resolved.name,
-          name: secretName,
-          target: targetUrl.host,
-          status: upstreamRes.status,
-        })
-
-        const resHeaders = new Headers(upstreamRes.headers)
-        resHeaders.delete('content-encoding')
-        resHeaders.set('x-broker-proxied', '1')
-
-        return new Response(upstreamRes.body, {
-          status: upstreamRes.status,
-          statusText: upstreamRes.statusText,
-          headers: resHeaders,
-        })
-      } catch (error) {
-        return fail('proxy dispatch failed: ' + String(error.message ?? error), 502)
-      }
     }
     // The v2 vault. Admin session required: device tokens arrive with /pair in
     // the next step, and until then the browser is the only caller.
