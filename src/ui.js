@@ -1601,6 +1601,7 @@ ${DURATION_SLIDER_CSS}</style></head><body><div class="wrap">
 <div id="db-down" class="notice-bar hidden" data-level="critical"><span class="notice-dot"></span><span class="notice-text"></span></div>
 <header><div class="brand"><img id="site-logo" src="/logo.png" alt="" style="cursor:pointer"><h1 id="site-title" style="cursor:pointer">Secrets Broker</h1><span class="badge">Cloudflare Workers</span><span class="badge" id="header-version" title="应用版本">版本未知</span></div>
 <div class="hdr-actions">
+<button id="cmd-palette-btn" class="small cmd-btn" title="快捷指令与搜索 (⌘K / Ctrl+K)" aria-label="快捷指令与搜索" style="display:inline-flex;align-items:center;gap:4px;padding:6px 10px;cursor:pointer"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5" stroke-linecap="round"/></svg><span>⌘K</span></button>
 <button id="theme-cycle" class="theme-cycle" title="切换主题：浅色 / 深色 / 跟随系统" aria-label="切换主题（当前：浅色）">☀️</button>
 <button id="ai-help" class="small" title="用 AI 解释当前状态">问 AI</button>
 <a class="icon-btn" href="https://github.com/otscup/secrets-broker-workers" target="_blank" rel="noreferrer" title="GitHub"><svg viewBox="0 0 16 16" width="17" height="17" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.28.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg></a>
@@ -1843,7 +1844,21 @@ ${DURATION_SLIDER_CSS}</style></head><body><div class="wrap">
 <div id="app-version" class="app-version" aria-live="polite">版本未知</div>
 </div>
 <div id="toast" class="toast" role="status" aria-live="polite" aria-atomic="true"></div><div id="live-alert" class="sr-only" role="alert"></div>
-<section id="item-page" class="page hidden" tabindex="-1" aria-label="条目详情"><div class="page-nav"><button class="page-back" id="item-page-back" aria-label="返回"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"></path></svg>返回</button><div class="page-title" id="item-page-title"></div><button class="page-action" id="item-page-edit">编辑</button><button class="page-close" id="item-page-close" aria-label="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg></button></div><div class="page-state" id="item-page-state" role="status" aria-live="polite"></div><div class="page-body" id="item-page-body"></div></section><div id="modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title"><div class="card"><button class="modal-x" id="modal-close-x" title="关闭" aria-label="关闭">×</button><h2 id="modal-title"></h2><div id="modal-body"></div><div style="margin-top:12px"><button id="modal-close">关闭</button></div></div></div>
+<section id="item-page" class="page hidden" tabindex="-1" aria-label="条目详情"><div class="page-nav"><button class="page-back" id="item-page-back" aria-label="返回"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"></path></svg>返回</button><div class="page-title" id="item-page-title"></div><button class="page-action" id="item-page-edit">编辑</button><button class="page-close" id="item-page-close" aria-label="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg></button></div><div class="page-state" id="item-page-state" role="status" aria-live="polite"></div><div class="page-body" id="item-page-body"></div></section><div id="cmd-palette" class="modal hidden" role="dialog" aria-modal="true" aria-label="快捷指令面板">
+<div class="card" style="max-width:540px;width:100%;padding:0;overflow:hidden;border-radius:14px;box-shadow:0 24px 60px rgba(0,0,0,.35)">
+<div style="display:flex;align-items:center;gap:10px;padding:12px 14px;border-bottom:1px solid var(--line);background:var(--card)">
+<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" style="color:var(--ink-2);flex:0 0 auto"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5" stroke-linecap="round"/></svg>
+<input id="cmd-input" type="text" placeholder="搜索密钥、Agent 或输入指令（↑↓ 选择，回车执行）…" autocomplete="off" spellcheck="false" style="border:0;background:transparent;width:100%;font-size:14px;padding:2px 0;outline:none;box-shadow:none;color:var(--ink-1)">
+<button id="cmd-close" type="button" class="small" style="padding:2px 6px;font-size:11px;min-height:0;flex:0 0 auto">ESC</button>
+</div>
+<div id="cmd-list" style="max-height:360px;overflow-y:auto;padding:6px;background:var(--surface)"></div>
+<div style="display:flex;align-items:center;justify-content:space-between;padding:8px 14px;background:var(--fill);border-top:1px solid var(--hair);font-size:11px;color:var(--ink-2)">
+<span>↑↓ 导航 · Enter 确认 · ESC 关闭</span>
+<span style="opacity:.8">Secrets Broker 快捷指令</span>
+</div>
+</div>
+</div>
+<div id="modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title"><div class="card"><button class="modal-x" id="modal-close-x" title="关闭" aria-label="关闭">×</button><h2 id="modal-title"></h2><div id="modal-body"></div><div style="margin-top:12px"><button id="modal-close">关闭</button></div></div></div>
 <script>
 const $ = (id) => document.getElementById(id)
 const enc = new TextEncoder()
@@ -5403,7 +5418,8 @@ async function askNotifyFromBar() {
   renderNoticeBar()
   if (permission === 'granted') {
     toast('桌面通知已开启：审批出现时会提醒你')
-    startPendingPolling()
+    wireCommandPalette()
+  startPendingPolling()
     // The permission was just granted inside a user gesture, so subscribing the
     // service worker now needs no second prompt. Without it the notification
     // only fires while this tab is open.
@@ -5525,6 +5541,151 @@ function openPendingSheet() {
 // The form in the sheet is plain DOM: scope radios toggle the item list, the
 // search filters it, and approve/deny are handled on the document so a
 // re-render never leaves a stale handler behind.
+function wireCommandPalette() {
+  const palette = $('cmd-palette')
+  const input = $('cmd-input')
+  const list = $('cmd-list')
+  const btn = $('cmd-palette-btn')
+  const closeBtn = $('cmd-close')
+  if (!palette || !input || !list) return
+
+  let activeIndex = 0
+  let currentItems = []
+
+  const baseActions = [
+    { id: 'act-pending', icon: '⚡', title: '待审批处理', badge: '审批队列', run: () => openPendingSheet() },
+    { id: 'act-new-item', icon: '🔑', title: '新建密钥条目', badge: '条目操作', run: () => { document.querySelector('#nav [data-view="items"]')?.click(); $('item-create')?.click() } },
+    { id: 'act-new-agent', icon: '🤖', title: '创建新 Agent', badge: 'Agent 操作', run: () => { document.querySelector('#nav [data-view="agents"]')?.click(); $('agent-new')?.click() } },
+    { id: 'act-view-overview', icon: '📊', title: '前往：概览仪表盘', badge: '导航', run: () => document.querySelector('#nav [data-view="overview"]')?.click() },
+    { id: 'act-view-items', icon: '🔐', title: '前往：密钥列表', badge: '导航', run: () => document.querySelector('#nav [data-view="items"]')?.click() },
+    { id: 'act-view-agents', icon: '👥', title: '前往：Agents 列表', badge: '导航', run: () => document.querySelector('#nav [data-view="agents"]')?.click() },
+    { id: 'act-view-devices', icon: '💻', title: '前往：电脑与配对', badge: '导航', run: () => document.querySelector('#nav [data-view="devices"]')?.click() },
+    { id: 'act-view-grants', icon: '🛡️', title: '前往：授权管理', badge: '导航', run: () => document.querySelector('#nav [data-view="grants"]')?.click() },
+    { id: 'act-view-logs', icon: '📜', title: '前往：审计日志', badge: '导航', run: () => document.querySelector('#nav [data-view="logs"]')?.click() },
+    { id: 'act-view-settings', icon: '⚙️', title: '前往：系统设置', badge: '导航', run: () => document.querySelector('#account-menu [data-view="settings"]')?.click() },
+    { id: 'act-theme', icon: '🌓', title: '切换主题（浅色/深色）', badge: '系统', run: () => { const t = $('theme-cycle'); if (t) t.click() } },
+    { id: 'act-refresh', icon: '🔄', title: '刷新全部数据', badge: '系统', run: () => loadAll().then(() => toast('已刷新')) },
+    { id: 'act-lock', icon: '🔒', title: '锁定控制台 (Lock)', badge: '安全', run: () => { const l = $('lock'); if (l) l.click() } }
+  ]
+
+  function openPalette() {
+    palette.classList.remove('hidden')
+    input.value = ''
+    activeIndex = 0
+    render()
+    setTimeout(() => input.focus(), 50)
+  }
+
+  function closePalette() {
+    palette.classList.add('hidden')
+  }
+
+  function render() {
+    const query = input.value.trim().toLowerCase()
+    currentItems = []
+
+    const matchedActions = baseActions.filter((a) => !query || a.title.toLowerCase().includes(query) || (a.badge && a.badge.toLowerCase().includes(query)))
+    matchedActions.forEach((a) => currentItems.push({ type: 'action', ...a }))
+
+    const rawItems = app.items || []
+    if (query) {
+      const matchedSecrets = rawItems.filter((item) => (item.name || '').toLowerCase().includes(query) || (item.group || '').toLowerCase().includes(query)).slice(0, 8)
+      matchedSecrets.forEach((item) => {
+        currentItems.push({
+          type: 'secret',
+          icon: '🔑',
+          title: item.name || '未命名密钥',
+          badge: item.kind ? item.kind.toUpperCase() : '密钥',
+          run: () => { document.querySelector('#nav [data-view="items"]')?.click(); openItem(item.name || item.id) }
+        })
+      })
+    }
+
+    const rawAgents = (app.data && app.data.agents) ? (Array.isArray(app.data.agents) ? app.data.agents : Object.entries(app.data.agents).map(([k, v]) => ({ name: k, ...v }))) : []
+    if (query) {
+      const matchedAgents = rawAgents.filter((ag) => (ag.name || ag.alias || '').toLowerCase().includes(query)).slice(0, 5)
+      matchedAgents.forEach((ag) => {
+        currentItems.push({
+          type: 'agent',
+          icon: '🤖',
+          title: ag.alias ? ag.alias + ' (' + ag.name + ')' : ag.name,
+          badge: 'Agent',
+          run: () => {
+            document.querySelector('#nav [data-view="agents"]')?.click()
+            const search = $('agent-search')
+            if (search) { search.value = ag.name; renderAgents() }
+          }
+        })
+      })
+    }
+
+    if (!currentItems.length) {
+      list.innerHTML = '<div class="hint" style="text-align:center;padding:24px">无匹配的命令、密钥或 Agent</div>'
+      return
+    }
+
+    if (activeIndex >= currentItems.length) activeIndex = 0
+    if (activeIndex < 0) activeIndex = currentItems.length - 1
+
+    list.innerHTML = currentItems.map((item, index) => {
+      const active = index === activeIndex ? ' active' : ''
+      return '<div class="cmd-item' + active + '" data-cmd-idx="' + index + '" style="display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:8px;cursor:pointer;font-size:13px;color:var(--ink-1);' + (index === activeIndex ? 'background:var(--fill);color:var(--brand-text)' : '') + '">'
+        + '<span style="font-size:15px;flex:0 0 auto">' + item.icon + '</span>'
+        + '<span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500">' + esc(item.title) + '</span>'
+        + '<span style="font-size:11px;padding:2px 6px;border-radius:4px;background:var(--surface-2);color:var(--ink-2);flex:0 0 auto">' + esc(item.badge) + '</span>'
+        + '</div>'
+    }).join('')
+
+    const activeEl = list.querySelector('.cmd-item.active')
+    if (activeEl) activeEl.scrollIntoView({ block: 'nearest' })
+  }
+
+  input.oninput = () => { activeIndex = 0; render() }
+  input.onkeydown = (event) => {
+    if (event.key === 'ArrowDown') {
+      event.preventDefault()
+      activeIndex = (activeIndex + 1) % (currentItems.length || 1)
+      render()
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault()
+      activeIndex = (activeIndex - 1 + (currentItems.length || 1)) % (currentItems.length || 1)
+      render()
+    } else if (event.key === 'Enter') {
+      event.preventDefault()
+      const target = currentItems[activeIndex]
+      if (target && target.run) {
+        closePalette()
+        target.run()
+      }
+    } else if (event.key === 'Escape') {
+      closePalette()
+    }
+  }
+
+  list.onclick = (event) => {
+    const row = event.target.closest('[data-cmd-idx]')
+    if (!row) return
+    const idx = Number(row.dataset.cmdIdx)
+    const target = currentItems[idx]
+    if (target && target.run) {
+      closePalette()
+      target.run()
+    }
+  }
+
+  if (btn) btn.onclick = openPalette
+  if (closeBtn) closeBtn.onclick = closePalette
+  palette.onclick = (e) => { if (e.target === palette) closePalette() }
+
+  document.addEventListener('keydown', (e) => {
+    if ((e.metaKey || e.ctrlKey) && (e.key === 'k' || e.key === 'K')) {
+      e.preventDefault()
+      if (palette.classList.contains('hidden')) openPalette()
+      else closePalette()
+    }
+  })
+}
+
 function wirePendingSheet() {
   const cards = document.querySelectorAll('#modal-body [data-conn-card]')
   cards.forEach((card) => {
