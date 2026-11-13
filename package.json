@@ -78,6 +78,7 @@
     "test:permissions": "node test-mf-permissions.mjs",
     "test:actions": "node test-mf-actions.mjs",
     "test:api-proxy": "node --import ./test-support/register.mjs test-api-proxy.mjs",
+    "test:mcp-do-budget": "node --import ./test-support/register.mjs test-mcp-do-budget.mjs",
     "test:approval": "node test-mf-approval.mjs",
     "test:admin-api": "node test-mf-admin-api.mjs",
     "test:capabilities": "node test-mf-capabilities.mjs",

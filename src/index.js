@@ -6604,10 +6604,13 @@ export default {
   },
   async fetch(request, env, ctx) {
     const url = new URL(request.url)
-    // Expiry must not wait for a console tab: every request (including MCP)
-    // may start the throttled pass below. Failures are swallowed so a sweep
-    // problem can never turn an otherwise valid call into a 500.
-    scheduleExpirySweep(env, ctx)
+    // Expiry must not run on every request. It used to start a throttled full
+    // state pass on any fetch — including an MCP client retrying a revoked key
+    // every 13 seconds — and that pass is one of the suspects behind the 504s.
+    // Only a request that can write state (a console mutation under /api/)
+    // starts it now. A record may outlive its window by up to a minute, which is
+    // harmless: every authorisation decision checks the clock itself.
+    if (request.method !== 'GET' && request.method !== 'HEAD' && url.pathname.startsWith('/api/')) scheduleExpirySweep(env, ctx)
     // An exception used to escape this handler, and the platform answered with
     // a body that is not JSON. The console's api() then had no message to show,
     // so it fell back to "HTTP 500" and painted the database banner even when
