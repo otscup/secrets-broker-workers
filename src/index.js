@@ -1925,6 +1925,31 @@ function randomToken() {
   return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 }
 
+// ── MCP credential gate ────────────────────────────────────────────────
+// A request without a credential cannot authenticate, so it must not read the
+// state document to say 401. Two owned agents retried with a revoked key every
+// 13 seconds for a week; that loop alone was 46–54% of all DO calls.
+// RFC 6750 b64token. A header that cannot be a credential is not worth hashing.
+const BEARER_TOKEN_RX = /^Bearer\s+([A-Za-z0-9\-._~+/]+=*)$/i
+
+function bearerCredential(request) {
+  const header = request.headers.get('authorization') ?? ''
+  const match = header.match(BEARER_TOKEN_RX)
+  if (!match) return null
+  return match[1].length > 4096 ? null : match[1]
+}
+
+function mcpUnauthorized(url) {
+  // The resource_metadata pointer is what lets a brand-new client discover the
+  // authorization server from the first 401 instead of guessing, so refusing
+  // early never locks a new agent out of the OAuth flow.
+  const metadata = url.origin + '/.well-known/oauth-protected-resource'
+  return new Response(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32001, message: 'unauthorized' } }), {
+    status: 401,
+    headers: { 'content-type': 'application/json', 'www-authenticate': `Bearer realm="secrets-broker", resource_metadata="${metadata}"` },
+  })
+}
+
 async function resolveAgent(request, env) {
   const header = request.headers.get('authorization') ?? ''
   const match = header.match(/^Bearer\s+(.+)$/i)
@@ -10547,6 +10572,8 @@ const TOOL_META = {
       return new Response(JSON.stringify({ error: 'this endpoint accepts POST only' }), { status: 405, headers: { 'content-type': 'application/json', allow: 'POST, OPTIONS' } })
     }
     if (url.pathname === '/mcp' && request.method === 'POST') {
+      // Refuse a request that carries no credential before touching the DO.
+      if (!bearerCredential(request)) return mcpUnauthorized(url)
       const resolved = await resolveAgent(request, env)
       if (!resolved) {
         // Only failures are counted, so a busy but valid agent never throttles
@@ -10556,7 +10583,7 @@ const TOOL_META = {
           return new Response(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32001, message: 'rate limited' } }), { status: 429, headers: { 'content-type': 'application/json', 'retry-after': '900' } })
         }
         await recordLoginFailure(env, mcpKey).catch(() => {})
-        return new Response(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32001, message: 'unauthorized' } }), { status: 401, headers: { 'content-type': 'application/json', 'www-authenticate': 'Bearer' } })
+        return mcpUnauthorized(url)
       }
       // A malformed body is a parse error, not an unknown method: -32601 sent
       // clients looking for a method they had spelled correctly.
