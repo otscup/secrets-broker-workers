@@ -175,6 +175,10 @@ export function makeEnv({ vault = new FakeD1(), legacy = new FakeD1(), extra = {
     VAULT_EMAIL: '',
     VAULT_DB: vault,
     NODEWARDEN_DB: legacy,
+    // Each harness env stands in for one deployment. The MCP token verdict
+    // cache is keyed by deploy identity, so a verdict from one test env can
+    // never leak into another that reuses the same token string.
+    CF_VERSION_METADATA: { id: 'harness-' + crypto.randomUUID() },
     ...extra,
     _store: store,
     _vault: vault,

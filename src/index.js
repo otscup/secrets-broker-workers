@@ -1950,6 +1950,103 @@ function mcpUnauthorized(url) {
   })
 }
 
+// ── Edge verdict cache ─────────────────────────────────────────────────
+// A token is resolved against the state document once per minute instead of
+// once per request. The cache key is a SHA-256 fingerprint of the token, never
+// the token itself, and carries the deploy identity so a verdict from the
+// previous release can never survive an upgrade. A revoked or expired
+// credential therefore stays usable for at most 60 seconds — accepted, and
+// pinned by test-mcp-do-budget.mjs.
+const TOKEN_VERDICT_TTL_S = 60
+const EDGE_CACHE_LIMIT = 500
+const tokenVerdictMemory = new Map()
+
+// Workers expose the Cache API; the test harness does not, so the same shape
+// falls back to an isolate-local map.
+function edgeCache() {
+  const cache = globalThis.caches?.default
+  return cache && typeof cache.match === 'function' && typeof cache.put === 'function' ? cache : null
+}
+
+function verdictCacheUrl(env, hash) {
+  const deploy = String(env.CF_VERSION_METADATA?.id || env.CF_VERSION_METADATA?.tag || VERSION)
+  return 'https://token-verdict.broker.internal/' + encodeURIComponent(deploy) + '/' + encodeURIComponent(hash)
+}
+
+function rememberVerdict(key, value, ttlSeconds) {
+  const now = Date.now()
+  if (tokenVerdictMemory.size >= EDGE_CACHE_LIMIT) {
+    for (const [oldKey, entry] of tokenVerdictMemory) {
+      if (entry.expiresAt <= now) tokenVerdictMemory.delete(oldKey)
+    }
+    if (tokenVerdictMemory.size >= EDGE_CACHE_LIMIT) tokenVerdictMemory.delete(tokenVerdictMemory.keys().next().value)
+  }
+  tokenVerdictMemory.set(key, { value, expiresAt: now + ttlSeconds * 1000 })
+}
+
+async function readTokenVerdict(env, hash) {
+  const key = verdictCacheUrl(env, hash)
+  const memory = tokenVerdictMemory.get(key)
+  if (memory) {
+    if (memory.expiresAt > Date.now()) return memory.value
+    tokenVerdictMemory.delete(key)
+  }
+  const cache = edgeCache()
+  if (!cache) return null
+  try {
+    const hit = await cache.match(key)
+    if (!hit) return null
+    return (await hit.json()) ?? null
+  } catch { return null }
+}
+
+async function writeTokenVerdict(env, hash, value) {
+  const key = verdictCacheUrl(env, hash)
+  rememberVerdict(key, value, TOKEN_VERDICT_TTL_S)
+  const cache = edgeCache()
+  if (!cache) return
+  try {
+    await cache.put(key, new Response(JSON.stringify(value), {
+      headers: { 'content-type': 'application/json', 'cache-control': 'public, max-age=' + TOKEN_VERDICT_TTL_S },
+    }))
+  } catch {}
+}
+
+// The cached agent record is enough for initialize and tools/list, which are
+// most of the traffic. A tool call loads the state once where it needs it.
+async function resolveAgentVerdict(request, env) {
+  const token = bearerCredential(request)
+  if (!token) return { resolved: null, verdict: 'missing', cached: false, tokenHash: '' }
+  const hash = await sha256Base64(token)
+  const cached = await readTokenVerdict(env, hash)
+  if (cached?.ok === true) {
+    return {
+      resolved: {
+        name: cached.name,
+        agent: cached.agent,
+        state: null,
+        ...(cached.federation ? { federation: cached.federation } : {}),
+        cached: true,
+      },
+      verdict: 'valid', cached: true, tokenHash: hash,
+    }
+  }
+  if (cached?.ok === false) return { resolved: null, verdict: 'invalid', cached: true, tokenHash: hash }
+  const resolved = await resolveAgent(request, env)
+  if (!resolved) {
+    await writeTokenVerdict(env, hash, { ok: false, at: Date.now() })
+    return { resolved: null, verdict: 'invalid', cached: false, tokenHash: hash }
+  }
+  await writeTokenVerdict(env, hash, {
+    ok: true,
+    name: resolved.name,
+    agent: resolved.agent,
+    ...(resolved.federation ? { federation: resolved.federation } : {}),
+    at: Date.now(),
+  })
+  return { resolved, verdict: 'valid', cached: false, tokenHash: hash }
+}
+
 async function resolveAgent(request, env) {
   const header = request.headers.get('authorization') ?? ''
   const match = header.match(/^Bearer\s+(.+)$/i)
@@ -10572,12 +10669,16 @@ const TOOL_META = {
       return new Response(JSON.stringify({ error: 'this endpoint accepts POST only' }), { status: 405, headers: { 'content-type': 'application/json', allow: 'POST, OPTIONS' } })
     }
     if (url.pathname === '/mcp' && request.method === 'POST') {
-      // Refuse a request that carries no credential before touching the DO.
+      // Refuse a request that carries no credential before touching the DO, and
+      // answer a known token from the edge verdict cache.
       if (!bearerCredential(request)) return mcpUnauthorized(url)
-      const resolved = await resolveAgent(request, env)
+      const auth = await resolveAgentVerdict(request, env)
+      const resolved = auth.resolved
       if (!resolved) {
-        // Only failures are counted, so a busy but valid agent never throttles
-        // itself. This also keeps the extra state read off the success path.
+        // A cached "invalid" verdict is already authoritative: charging it to the
+        // IP counter would read the state document again for every retry, which
+        // is the loop this cache exists to stop.
+        if (auth.cached) return mcpUnauthorized(url)
         const mcpKey = `${clientIp(request)}\u0000mcp-auth`
         if (rateLimited(await loadState(env), mcpKey, 40)) {
           return new Response(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32001, message: 'rate limited' } }), { status: 429, headers: { 'content-type': 'application/json', 'retry-after': '900' } })
@@ -10645,6 +10746,9 @@ const TOOL_META = {
         }
         const session = await activeVaultSession(env)
         if (!session) return result(text('vault locked; open the broker page and unlock it (choose “保持解锁” so approvals never ask again)', true))
+        // A verdict served from the edge cache carries the agent record but not
+        // the state document. A tool call needs it once, here.
+        if (!resolved.state) resolved.state = await loadState(env)
         // Per-agent MCP surface. An empty list means "every tool", so agents created
         // before this setting keep working; a non-empty list is an allowlist.
         const allowedTools = Array.isArray(resolved.agent.tools) && resolved.agent.tools.length ? resolved.agent.tools : null
