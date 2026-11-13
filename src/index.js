@@ -1959,7 +1959,10 @@ function mcpUnauthorized(url) {
 // pinned by test-mcp-do-budget.mjs.
 const TOKEN_VERDICT_TTL_S = 60
 const EDGE_CACHE_LIMIT = 500
+const MCP_AUTH_FAILURE_LIMIT = 30
+const MCP_AUTH_FAILURE_WINDOW_MS = 60 * 1000
 const tokenVerdictMemory = new Map()
+const mcpAuthFailures = new Map()
 
 // Workers expose the Cache API; the test harness does not, so the same shape
 // falls back to an isolate-local map.
@@ -2019,6 +2022,9 @@ async function resolveAgentVerdict(request, env) {
   if (!token) return { resolved: null, verdict: 'missing', cached: false, tokenHash: '' }
   const hash = await sha256Base64(token)
   const cached = await readTokenVerdict(env, hash)
+  if (cached?.limitedUntil && cached.limitedUntil > Date.now()) {
+    return { resolved: null, verdict: 'limited', cached: true, tokenHash: hash }
+  }
   if (cached?.ok === true) {
     return {
       resolved: {
@@ -2045,6 +2051,35 @@ async function resolveAgentVerdict(request, env) {
     at: Date.now(),
   })
   return { resolved, verdict: 'valid', cached: false, tokenHash: hash }
+}
+
+// Failures are counted per token fingerprint, never per IP: two agents behind
+// one office address must not throttle each other, and an operator's own
+// address is never blocked. A valid token and an authenticated policy refusal
+// never enter this map — only a credential the broker could not resolve.
+function noteMcpAuthFailure(hash) {
+  if (!hash) return 0
+  const now = Date.now()
+  const previous = mcpAuthFailures.get(hash)
+  const fresh = !previous || now - previous.first >= MCP_AUTH_FAILURE_WINDOW_MS
+  const count = fresh ? 1 : previous.count + 1
+  const entry = { first: fresh ? now : previous.first, count, limitedUntil: fresh ? 0 : previous.limitedUntil }
+  if (count >= MCP_AUTH_FAILURE_LIMIT) entry.limitedUntil = entry.first + MCP_AUTH_FAILURE_WINDOW_MS
+  mcpAuthFailures.set(hash, entry)
+  if (mcpAuthFailures.size > EDGE_CACHE_LIMIT) {
+    for (const [oldHash, oldEntry] of mcpAuthFailures) {
+      if (now - oldEntry.first >= MCP_AUTH_FAILURE_WINDOW_MS) mcpAuthFailures.delete(oldHash)
+    }
+    if (mcpAuthFailures.size > EDGE_CACHE_LIMIT) mcpAuthFailures.delete(mcpAuthFailures.keys().next().value)
+  }
+  return entry.limitedUntil > now ? entry.limitedUntil : 0
+}
+
+function mcpRateLimited() {
+  return new Response(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32001, message: 'rate limited' } }), {
+    status: 429,
+    headers: { 'content-type': 'application/json', 'retry-after': '60' },
+  })
 }
 
 async function resolveAgent(request, env) {
@@ -10675,15 +10710,14 @@ const TOOL_META = {
       const auth = await resolveAgentVerdict(request, env)
       const resolved = auth.resolved
       if (!resolved) {
-        // A cached "invalid" verdict is already authoritative: charging it to the
-        // IP counter would read the state document again for every retry, which
-        // is the loop this cache exists to stop.
-        if (auth.cached) return mcpUnauthorized(url)
-        const mcpKey = `${clientIp(request)}\u0000mcp-auth`
-        if (rateLimited(await loadState(env), mcpKey, 40)) {
-          return new Response(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32001, message: 'rate limited' } }), { status: 429, headers: { 'content-type': 'application/json', 'retry-after': '900' } })
+        // Count only an unresolved credential, by token fingerprint. A cached
+        // "invalid" verdict is still counted — the counter lives in memory and
+        // the cache, so counting a retry costs no DO call at all.
+        const limitedUntil = auth.verdict === 'limited' ? 0 : noteMcpAuthFailure(auth.tokenHash)
+        if (auth.verdict === 'limited' || limitedUntil) {
+          if (limitedUntil) await writeTokenVerdict(env, auth.tokenHash, { ok: false, at: Date.now(), limitedUntil })
+          return mcpRateLimited()
         }
-        await recordLoginFailure(env, mcpKey).catch(() => {})
         return mcpUnauthorized(url)
       }
       // A malformed body is a parse error, not an unknown method: -32601 sent
