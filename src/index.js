@@ -6142,7 +6142,7 @@ async function auditItemMiss(env, { agentName, name, itemId, action, exists, det
   })
 }
 
-async function agentAccess(env, { session, agentName, agent, state, name, origin, ctx, consumeRead = true, action = 'secret.read', target = null, createRequest = false, connection = null }) {
+async function agentAccess(env, { session, agentName, agent, state, name, origin, ctx, consumeRead = true, action = 'secret.read', target = null, createRequest = false, connection = null, reference = '' }) {
   if (agent.account && session.email && String(agent.account).toLowerCase() !== String(session.email).toLowerCase()) return { status: createRequest ? 'outside_scope' : 'forbidden', code: 'outside_scope', error: 'agent is bound to another vault account' }
   if (agent.muted) return { status: 'muted', code: 'muted', error: 'this agent is muted by the operator' }
   // Legacy scope is only a fallback for secret.read; it must not pre-block an
@@ -6298,7 +6298,7 @@ async function agentAccess(env, { session, agentName, agent, state, name, origin
                 if (action === 'secret.use') return { status: 'use-ok', itemId, url: (await readSecretFromRows(env, env.NODEWARDEN_DB, session, name, { itemId }))?.url ?? '' }
                 const result = await readSecretFromRows(env, env.NODEWARDEN_DB, session, name, { itemId })
                 if (result) {
-                  await addAudit(env, { event: 'secret.read', agent: agentName, name, itemId, via: 'agent', source: 'auto-rule' })
+                  await addAudit(env, { event: 'secret.read', agent: agentName, name, itemId, via: 'agent', source: 'auto-rule', ...(reference ? { reference } : {}) })
                   return { status: 'allowed', itemId: result.id || itemId, value: result.value, username: result.username, totp: result.totp, url: result.url }
                 }
               }
@@ -6394,7 +6394,7 @@ async function agentAccess(env, { session, agentName, agent, state, name, origin
   // A separate 'secret.read-noapproval' name made the statistics — totalReads,
   // buckets, topItems, topAgents, activeAgents — silently skip exactly the reads
   // that skipped every check, which is the opposite of what an audit is for.
-  await addAudit(env, { event: 'secret.read', agent: agentName, name, itemId: resolvedItemId, mode: readGuard.noApproval ? 'no-approval' : 'grant', via: 'agent', legacy: decision.legacy === true, ...(readGuard.noApproval ? { noApproval: true, severity: 'warn', source: 'no-approval' } : {}) })
+  await addAudit(env, { event: 'secret.read', agent: agentName, name, itemId: resolvedItemId, mode: readGuard.noApproval ? 'no-approval' : 'grant', via: 'agent', legacy: decision.legacy === true, ...(reference ? { reference } : {}), ...(readGuard.noApproval ? { noApproval: true, severity: 'warn', source: 'no-approval' } : {}) })
   return { status: 'allowed', itemId: resolvedItemId, value: result.value, username: result.username, totp: result.totp, url: result.url, noApproval: readGuard.noApproval === true }
 }
 
@@ -11099,7 +11099,7 @@ const TOOL_META = {
             const reference = await resolveItemReference(env, session, resolved.state, argName())
             if (!reference.name) return result(text('item not found: ' + reference.itemId, true))
             const secretName = reference.name
-            const access = await agentAccess(env, { session, agentName: resolved.name, agent: resolved.agent, state: resolved.state, name: secretName, origin: url.origin, ctx, connection: admission.record })
+            const access = await agentAccess(env, { session, agentName: resolved.name, agent: resolved.agent, state: resolved.state, name: secretName, origin: url.origin, ctx, connection: admission.record, reference: reference.ref })
             if (access.status === 'pending') {
               await recordGeoEvent(env, request, ctx, { agent: resolved.name, kind: resolved.agent.oauth ? 'oauth' : 'token', action: 'secret.read', ok: false })
               return result(pendingText(access))
@@ -11126,7 +11126,7 @@ const TOOL_META = {
             const reference = await resolveItemReference(env, session, resolved.state, argName())
             if (!reference.name) return result(text('item not found: ' + reference.itemId, true))
             const secretName = reference.name
-            const access = await agentAccess(env, { session, agentName: resolved.name, agent: resolved.agent, state: resolved.state, name: secretName, origin: url.origin, ctx, connection: admission.record })
+            const access = await agentAccess(env, { session, agentName: resolved.name, agent: resolved.agent, state: resolved.state, name: secretName, origin: url.origin, ctx, connection: admission.record, reference: reference.ref })
             const credKind = resolved.agent.oauth ? 'oauth' : 'token'
             if (access.status === 'pending') {
               await recordGeoEvent(env, request, ctx, { agent: resolved.name, kind: credKind, action: 'secret.read', ok: false })

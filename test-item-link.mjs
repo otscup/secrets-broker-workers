@@ -93,4 +93,18 @@ const link = 'https://broker.test/i/' + HARNESS.ITEM_ID
   else fail('5 unlocked page', `name=${html.includes(HARNESS.ITEM)} value=${html.includes(HARNESS.PASSWORD)}`.slice(0, 200))
 }
 
+// 6. The read keeps the existing secret.read event and records how the item was
+//    referenced, so an operator can tell a link read from a name read.
+{
+  const audited = makeEnv({ legacy: new FakeD1({ cipherRows: [await legacyCipherRow()] }) })
+  await seedState(audited)
+  await putSession(audited)
+  const cookie = await login(audited)
+  await mcpCall(audited, 'get_secret', { name: link })
+  const state = await (await call(audited, '/api/state', { headers: { cookie } })).json()
+  const entry = (state.audit || []).find((row) => row.event === 'secret.read' && row.reference === 'link')
+  if (entry && entry.name === HARNESS.ITEM && entry.via === 'agent') pass('6 secret.read records reference=link')
+  else fail('6 audit reference', JSON.stringify((state.audit || []).filter((row) => row.event === 'secret.read').slice(0, 2)).slice(0, 220))
+}
+
 finish()
