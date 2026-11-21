@@ -7313,7 +7313,12 @@ async function openItemMenu(name) {
   // One fetch for the item's full trail feeds both 最近使用 and 被拒尝试.
   let history = (app.data.audit || []).filter((entry) => entry.name === name)
   try { const data = await auditPage({ item: name, limit: 30 }); history = data.entries || history } catch {}
-  openItemPage(name, itemInfoHtml(item, history) + '<div class="card read-card"><h2>凭据</h2>' +
+  const shareLink = item.id ? location.origin + '/i/' + encodeURIComponent(item.id) : ''
+  openItemPage(name, itemInfoHtml(item, history) + (shareLink ? '<div class="card"><h2>分享给 agent</h2>' +
+        '<div class="kv"><span>链接</span><b><code>' + esc(shareLink) + '</code></b></div>' +
+        '<div class="row" style="margin-top:8px"><button class="small" id="mi-copy-link" type="button">复制链接</button></div>' +
+        '<div class="hint">对方需要已有这条的读取权限；链接只说明是哪一条，不是授权凭据。没有权限的 agent 仍会走申请或拒绝。</div>' +
+    '</div>' : '') + '<div class="card read-card"><h2>凭据</h2>' +
         '<div class="kv"><span>用户名</span><b>' + esc(item.username || '未设置') + '</b></div>' +
     '<div class="kv"><span>密钥</span><b><button class="ios-pill plain" id="item-reveal" type="button">查看</button></b></div>' +
     '<div class="kv"><span>网址</span><b>' + (item.url ? '<a href="' + esc(item.url) + '" target="_blank" rel="noreferrer">' + esc(item.url) + '</a>' : '未设置') + '</b></div>' +
@@ -7335,6 +7340,7 @@ async function openItemMenu(name) {
     } catch (error) { toast(errorText(error, '清除旧值备份'), true) }
   }
   $('item-reveal').onclick = () => revealItemSecret(item)
+  if ($('mi-copy-link')) $('mi-copy-link').onclick = () => copyFeedback($('mi-copy-link'), shareLink, { toastOk: '已复制链接' })
   // 分享 / 同步 leaves the detail for another screen, so it is an exit too.
   $('mi-share-sync').onclick = async () => { if (!(await confirmDiscard())) return; closeItemPage(); selectedItems.clear(); selectedItems.add(item.name); openBulkShare() }
   // 放弃 restores the snapshot and closes the form without a second question:
