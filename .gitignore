@@ -67,6 +67,7 @@ test-*.mjs
 !test-redact.mjs
 !test-desktop-setup-ui.mjs
 !test-mcp-do-budget.mjs
+!test-item-link.mjs
 
 desktop/src-tauri/gen/
 desktop/src-tauri/resources/sidecar/

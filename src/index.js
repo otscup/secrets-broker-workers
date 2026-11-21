@@ -3268,6 +3268,86 @@ async function listVault2Items(env, session, dek) {
   })
 }
 
+// A share link points at one item; it grants nothing. Accept the three forms an
+// agent may be handed: a bare id, a full link, or the name it always used.
+function parseItemReference(raw) {
+  const text = String(raw ?? '').trim()
+  if (!text) return { text: '', itemId: '' }
+  const short = text.match(/^\/i\/([^/?#]+)\/?$/)
+  if (short) return { text, itemId: decodeURIComponent(short[1]) }
+  if (/^https?:\/\//i.test(text)) {
+    try {
+      const parsed = new URL(text)
+      const match = parsed.pathname.match(/^\/i\/([^/?#]+)\/?$/)
+      if (match) return { text, itemId: decodeURIComponent(match[1]) }
+    } catch {}
+  }
+  return { text, itemId: '' }
+}
+
+// Resolve an id back to the item name, so every existing access check (grants,
+// capabilities, connection scope) runs exactly as before. Locked means no
+// session: the caller gets null instead of a name it should not see.
+async function itemNameById(env, session, state, itemId) {
+  for (const [name, mapped] of Object.entries(state?.itemIds ?? {})) {
+    if (String(mapped) === String(itemId)) return name
+  }
+  if (!session) return null
+  try {
+    const v2 = await vault2Context(env, { session })
+    if (v2?.dek) {
+      const row = await vault2Read(env, v2, itemId).catch(() => null)
+      return row ? vault2Payload(row).name : null
+    }
+    const user = await vaultUser(env, env.NODEWARDEN_DB, session)
+    if (!user) return null
+    const row = await env.NODEWARDEN_DB.prepare('SELECT id, user_id, type, folder_id, name, notes, data, key FROM ciphers WHERE id = ? AND user_id = ? AND deleted_at IS NULL AND archived_at IS NULL').bind(itemId, user.id).first()
+    return row ? (await decryptCipherRow(row, session)).name : null
+  } catch { return null }
+}
+
+// The public face of /i/<id>. It never renders a value, and while locked it does
+// not render the name either: the id alone names which entry the link is about.
+function itemLinkPage({ id, name, unlocked = false }) {
+  const nameLine = typeof name === 'string' && name !== ''
+    ? '<b>' + escapeHtml(name) + '</b>'
+    : unlocked
+      ? '<span class="hint">未找到该条目，或当前账户无权查看</span>'
+      : '<span class="hint">已锁定，登录并解锁后在控制台查看</span>'
+  const guide = '读取它：get_secret name=' + id
+  return `<!doctype html>
+<html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>密钥条目 · Secrets Broker</title>
+<style>
+body{margin:0;font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:#f6f6f8;color:#16161a}
+main{max-width:560px;margin:9vh auto;padding:0 20px}
+.card{background:#fff;border:1px solid #e6e6ea;border-radius:14px;padding:22px 24px}
+h1{margin:0 0 4px;font-size:19px}
+p{margin:10px 0;color:#45454d}
+code{font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;background:#f2f2f5;border-radius:6px;padding:2px 6px;word-break:break-all}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+button{font:inherit;border:1px solid #d8d8de;background:#fff;border-radius:8px;padding:5px 12px;cursor:pointer}
+button:active{transform:scale(.97)}
+pre{margin:8px 0;padding:10px 12px;background:#f2f2f5;border-radius:8px;white-space:pre-wrap;word-break:break-all;font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace}
+.hint{font-size:13px;color:#6b6b74}
+</style></head><body><main><div class="card">
+<h1>密钥条目</h1>
+<div class="row"><span>ID</span><code id="iid">${escapeHtml(id)}</code><button id="copy" type="button">复制</button></div>
+<p>名称：${nameLine}</p>
+<p>把下面这行发给 agent：</p>
+<pre id="guide">${escapeHtml(guide)}</pre>
+<p class="hint">链接只说明是哪一条，不是授权凭据。对方必须已有这条的读取权限，否则仍会走申请或拒绝。明文不会在这里显示，查看明文请登录控制台并完成二次验证。</p>
+</div></main>
+<script>
+document.getElementById('copy').onclick = async function () {
+  var text = document.getElementById('iid').textContent
+  try { await navigator.clipboard.writeText(text); this.textContent = '已复制' } catch { this.textContent = '复制失败' }
+  var self = this
+  setTimeout(function () { self.textContent = '复制' }, 1600)
+}
+</script></body></html>`
+}
+
 async function readSecretFromRows(env, db, session, name, { itemId } = {}) {
   const v2 = await vault2Context(env, { session })
   if (v2?.dek) {
@@ -6655,6 +6735,17 @@ export default {
       // to anyone who can reach the URL. A pre-auth caller learns nothing about
       // who has an account. The account is chosen after login, in 设置 → 账户.
       return htmlResponse(standaloneLoginPage(nextTarget, providers))
+    }
+    if (url.pathname.startsWith('/i/') && request.method === 'GET') {
+      // Public info card for a shared item link. It names the entry (only when
+      // the console is unlocked) and never a value; opening a secret still goes
+      // through the console's unlock + second factor.
+      const id = decodeURIComponent(url.pathname.slice(3)).replace(/\/+$/, '')
+      if (!id || id.includes('/')) return new Response('条目不存在', { status: 404, headers: { 'content-type': 'text/plain; charset=utf-8' } })
+      const state = await loadState(env)
+      const session = await getSession(env)
+      const name = session ? await itemNameById(env, session, state, id) : null
+      return htmlResponse(itemLinkPage({ id, name, unlocked: Boolean(session) }))
     }
     if (url.pathname === '/connect' && request.method === 'GET') {
       if (!(await adminAuthorized(request, env))) return Response.redirect(new URL('/login?next=' + encodeURIComponent(url.pathname + url.search), url).toString(), 302)
