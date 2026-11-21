@@ -3091,6 +3091,8 @@ async function listCiphers(env, db, session) {
         group: state.itemGroups?.[name] ?? '',
  expiresAt: state.secretExpiry?.[name]?.expiresAt ?? 0,
         noApproval: state.policies[name]?.noApproval === true,
+        // The operator writes long MCP snippets here; the console renders it.
+        notes: decrypted.notes || '',
       })
     } catch {}
   }
@@ -3259,6 +3261,7 @@ async function listVault2Items(env, session, dek) {
       group: state.itemGroups?.[name] ?? '',
       expiresAt: state.secretExpiry?.[name]?.expiresAt ?? 0,
       noApproval: state.policies?.[name]?.noApproval === true,
+      notes: payload.notes ?? '',
       revision: row.revision,
       source: 'v2',
       // Decryption can fail on a row still sealed under the previous key after a
@@ -3303,32 +3306,39 @@ function parseItemReference(raw) {
 // Resolve an id back to the item name, so every existing access check (grants,
 // capabilities, connection scope) runs exactly as before. Locked means no
 // session: the caller gets null instead of a name it should not see.
-async function itemNameById(env, session, state, itemId) {
+async function itemMetaById(env, session, state, itemId) {
+  let cachedName = null
   for (const [name, mapped] of Object.entries(state?.itemIds ?? {})) {
-    if (String(mapped) === String(itemId)) return name
+    if (String(mapped) === String(itemId)) cachedName = name
   }
-  if (!session) return null
+  if (!session) return cachedName ? { name: cachedName, notes: '' } : null
   try {
-    const v2 = await vault2Context(env, { session })
-    if (v2?.dek) {
-      const row = await vault2Read(env, v2, itemId).catch(() => null)
-      return row ? vault2Payload(row).name : null
-    }
-    const user = await vaultUser(env, env.NODEWARDEN_DB, session)
-    if (!user) return null
-    const row = await env.NODEWARDEN_DB.prepare('SELECT id, user_id, type, folder_id, name, notes, data, key FROM ciphers WHERE id = ? AND user_id = ? AND deleted_at IS NULL AND archived_at IS NULL').bind(itemId, user.id).first()
-    return row ? (await decryptCipherRow(row, session)).name : null
-  } catch { return null }
+    // Reuse the console's own listing: it already decrypts name and notes for
+    // both vault generations, so the link card cannot disagree with the detail
+    // page about what an item is called or what its notes say.
+    const items = await listCiphers(env, env.NODEWARDEN_DB, session)
+    const found = (items || []).find((entry) => String(entry.id) === String(itemId))
+    if (found) return { name: found.name || cachedName || '', notes: found.notes || '' }
+  } catch {}
+  return cachedName ? { name: cachedName, notes: '' } : null
+}
+
+async function itemNameById(env, session, state, itemId) {
+  return (await itemMetaById(env, session, state, itemId))?.name ?? null
 }
 
 // The public face of /i/<id>. It never renders a value, and while locked it does
 // not render the name either: the id alone names which entry the link is about.
-function itemLinkPage({ id, name, unlocked = false }) {
+function itemLinkPage({ id, name, notes = '', unlocked = false }) {
   const nameLine = typeof name === 'string' && name !== ''
     ? '<b>' + escapeHtml(name) + '</b>'
     : unlocked
       ? '<span class="hint">未找到该条目，或当前账户无权查看</span>'
       : '<span class="hint">已锁定，登录并解锁后在控制台查看</span>'
+  const noteText = unlocked ? String(notes || '') : ''
+  const notesBlock = noteText.trim()
+    ? '<h2 style="font-size:15px;margin:16px 0 0">备注</h2><pre>' + escapeHtml(noteText) + '</pre>'
+    : ''
   const guide = '读取它：get_secret name=' + id
   return `<!doctype html>
 <html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -3349,6 +3359,7 @@ pre{margin:8px 0;padding:10px 12px;background:#f2f2f5;border-radius:8px;white-sp
 <h1>密钥条目</h1>
 <div class="row"><span>ID</span><code id="iid">${escapeHtml(id)}</code><button id="copy" type="button">复制</button></div>
 <p>名称：${nameLine}</p>
+${notesBlock}
 <p>把下面这行发给 agent：</p>
 <pre id="guide">${escapeHtml(guide)}</pre>
 <p class="hint">链接只说明是哪一条，不是授权凭据。对方必须已有这条的读取权限，否则仍会走申请或拒绝。明文不会在这里显示，查看明文请登录控制台并完成二次验证。</p>
@@ -3382,6 +3393,7 @@ async function readSecretFromRows(env, db, session, name, { itemId } = {}) {
       totp: payload.totp,
       type: found.decrypted.type,
       url: payload.url,
+      notes: payload.notes ?? '',
       id: found.row.id,
     }
   }
@@ -3400,7 +3412,7 @@ async function readSecretFromRows(env, db, session, name, { itemId } = {}) {
     if (folderId && candidate.folder_id !== folderId) continue
     const decrypted = await decryptCipherRow(candidate, session)
     if (decrypted.name !== name) continue
-    matches.push({ value: extractSecret(decrypted), username: extractUsername(decrypted), totp: extractTotp(decrypted), type: decrypted.type, url: cipherUrl(decrypted.data), id: candidate.id })
+    matches.push({ value: extractSecret(decrypted), username: extractUsername(decrypted), totp: extractTotp(decrypted), type: decrypted.type, url: cipherUrl(decrypted.data), notes: decrypted.notes || '', id: candidate.id })
   }
   // Two items with one name: reading "the first" would hand out whichever row
   // D1 returned first. Refuse and say why.
@@ -6299,7 +6311,7 @@ async function agentAccess(env, { session, agentName, agent, state, name, origin
                 const result = await readSecretFromRows(env, env.NODEWARDEN_DB, session, name, { itemId })
                 if (result) {
                   await addAudit(env, { event: 'secret.read', agent: agentName, name, itemId, via: 'agent', source: 'auto-rule', ...(reference ? { reference } : {}) })
-                  return { status: 'allowed', itemId: result.id || itemId, value: result.value, username: result.username, totp: result.totp, url: result.url }
+                  return { status: 'allowed', itemId: result.id || itemId, value: result.value, username: result.username, totp: result.totp, url: result.url, notes: result.notes ?? '' }
                 }
               }
             }
@@ -6395,7 +6407,7 @@ async function agentAccess(env, { session, agentName, agent, state, name, origin
   // buckets, topItems, topAgents, activeAgents — silently skip exactly the reads
   // that skipped every check, which is the opposite of what an audit is for.
   await addAudit(env, { event: 'secret.read', agent: agentName, name, itemId: resolvedItemId, mode: readGuard.noApproval ? 'no-approval' : 'grant', via: 'agent', legacy: decision.legacy === true, ...(reference ? { reference } : {}), ...(readGuard.noApproval ? { noApproval: true, severity: 'warn', source: 'no-approval' } : {}) })
-  return { status: 'allowed', itemId: resolvedItemId, value: result.value, username: result.username, totp: result.totp, url: result.url, noApproval: readGuard.noApproval === true }
+  return { status: 'allowed', itemId: resolvedItemId, value: result.value, username: result.username, totp: result.totp, url: result.url, notes: result.notes ?? '', noApproval: readGuard.noApproval === true }
 }
 
 function statsFor(state, range, audit = state.audit ?? []) {
@@ -6759,8 +6771,8 @@ export default {
       if (!id || id.includes('/')) return new Response('条目不存在', { status: 404, headers: { 'content-type': 'text/plain; charset=utf-8' } })
       const state = await loadState(env)
       const session = await getSession(env)
-      const name = session ? await itemNameById(env, session, state, id) : null
-      return htmlResponse(itemLinkPage({ id, name, unlocked: Boolean(session) }))
+      const meta = session ? await itemMetaById(env, session, state, id) : null
+      return htmlResponse(itemLinkPage({ id, name: meta?.name ?? null, notes: meta?.notes ?? '', unlocked: Boolean(session) }))
     }
     if (url.pathname === '/connect' && request.method === 'GET') {
       if (!(await adminAuthorized(request, env))) return Response.redirect(new URL('/login?next=' + encodeURIComponent(url.pathname + url.search), url).toString(), 302)
@@ -11035,6 +11047,10 @@ const TOOL_META = {
                   kind: credentialKind(resolved.state, item.id) || 'unclassified',
                   noApproval: item.noApproval === true,
                   url: item.url,
+                  // Notes explain what the credential is for. They are shown only
+                  // for an item this agent may already read, so a listing cannot
+                  // become a side channel around the grant check.
+                  ...(grantStatus === 'granted' ? { notes: item.notes || '' } : {}),
                   // These are the items this connection may apply for; the
                   // grant_status still says whether it needs to.
                   requestable: true,
@@ -11119,6 +11135,12 @@ const TOOL_META = {
               return result(text('不能读明文：' + readGuardMessage(readGuard.reason), true))
             }
             await recordGeoEvent(env, request, ctx, { agent: resolved.name, kind: resolved.agent.oauth ? 'oauth' : 'token', action: 'secret.read', ok: true })
+            // The value stays the first block, byte for byte. Notes are long-form
+            // operator text (MCP snippets, which API, its category), so they ride
+            // as a labelled second block instead of being glued onto the secret.
+            if (String(access.notes ?? '')) {
+              return result({ content: [{ type: 'text', text: String(access.value ?? '') }, { type: 'text', text: 'notes:\n' + access.notes }] })
+            }
             return result(text(access.value))
           }
           if (name === 'get_credential') {
@@ -11148,7 +11170,7 @@ const TOOL_META = {
             // agentAccess already decrypted this item for this call. Reusing its
             // fields keeps one decrypt per get_credential instead of two.
             await recordGeoEvent(env, request, ctx, { agent: resolved.name, kind: credKind, action: 'secret.read', ok: true })
-            return result(text(JSON.stringify({ username: access.username, password: access.value, totp: access.totp })))
+            return result(text(JSON.stringify({ username: access.username, password: access.value, totp: access.totp, notes: access.notes ?? '' })))
           }
           // materialize: the value never travels back through this call. An
           // approval records a one-shot job that only the same subject can

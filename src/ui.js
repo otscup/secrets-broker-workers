@@ -7318,7 +7318,7 @@ async function openItemMenu(name) {
         '<div class="kv"><span>链接</span><b><code>' + esc(shareLink) + '</code></b></div>' +
         '<div class="row" style="margin-top:8px"><button class="small" id="mi-copy-link" type="button">复制链接</button></div>' +
         '<div class="hint">对方需要已有这条的读取权限；链接只说明是哪一条，不是授权凭据。没有权限的 agent 仍会走申请或拒绝。</div>' +
-    '</div>' : '') + '<div class="card read-card"><h2>凭据</h2>' +
+    '</div>' : '') + '<div class="card"><h2>备注</h2><div class="hint" style="white-space:pre-wrap;word-break:break-word;font:inherit;line-height:1.6">' + (String(item.notes ?? '').trim() ? esc(item.notes) : '暂无备注') + '</div></div>' + '<div class="card read-card"><h2>凭据</h2>' +
         '<div class="kv"><span>用户名</span><b>' + esc(item.username || '未设置') + '</b></div>' +
     '<div class="kv"><span>密钥</span><b><button class="ios-pill plain" id="item-reveal" type="button">查看</button></b></div>' +
     '<div class="kv"><span>网址</span><b>' + (item.url ? '<a href="' + esc(item.url) + '" target="_blank" rel="noreferrer">' + esc(item.url) + '</a>' : '未设置') + '</b></div>' +

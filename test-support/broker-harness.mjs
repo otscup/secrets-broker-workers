@@ -32,7 +32,7 @@ export const HARNESS = {
 // A ciphers row shaped the way the legacy table stores it. The data payload is
 // plain JSON here: decryptCipherRow reads it as a Bitwarden-style object, which
 // is what the row-level decryption under test actually consumes.
-export async function legacyCipherRow({ id = HARNESS.ITEM_ID, name = HARNESS.ITEM, username = 'alice', password = HARNESS.PASSWORD } = {}) {
+export async function legacyCipherRow({ id = HARNESS.ITEM_ID, name = HARNESS.ITEM, username = 'alice', password = HARNESS.PASSWORD, notes = '' } = {}) {
   const { userEnc, userMac } = await cipherKeys({ key: null }, HARNESS.SESSION)
   return {
     id,
@@ -40,7 +40,7 @@ export async function legacyCipherRow({ id = HARNESS.ITEM_ID, name = HARNESS.ITE
     type: 1,
     folder_id: null,
     name: await encryptStr(name, userEnc, userMac),
-    notes: '',
+    notes: notes ? await encryptStr(notes, userEnc, userMac) : '',
     data: JSON.stringify({ login: { username, password, totp: '', uris: [] }, fields: [] }),
     key: null,
   }
