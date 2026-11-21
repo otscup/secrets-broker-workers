@@ -1,10 +1,55 @@
 // Stable item links (/i/<itemId>) are pointers, not grants.
 //
-// The page half of the contract: opening the link never shows a value, and
-// while the vault is locked it does not even show the item name.
-import { HARNESS, makeEnv, seedState, putSession, login, call, makeReporter } from './test-support/broker-harness.mjs'
+// The read half of the contract: an agent that already has read permission can
+// use a link or a bare id, and an agent without permission gets exactly the
+// refusal it gets for a name. The page half follows below.
+import { HARNESS, FakeD1, makeEnv, seedState, putSession, legacyCipherRow, login, call, mcpCall, mcpText, tokenHash, makeReporter } from './test-support/broker-harness.mjs'
 
 const { pass, fail, finish } = makeReporter()
+const link = 'https://broker.test/i/' + HARNESS.ITEM_ID
+
+// 1. An agent with an existing read grant uses the link, the bare id, and the
+//    name interchangeably; none of them creates a request.
+{
+  const env = makeEnv({ legacy: new FakeD1({ cipherRows: [await legacyCipherRow()] }) })
+  await seedState(env)
+  await putSession(env)
+  await login(env)
+  const byLink = await mcpCall(env, 'get_secret', { name: link })
+  const byId = await mcpCall(env, 'get_secret', { name: HARNESS.ITEM_ID })
+  const byName = await mcpCall(env, 'get_secret', { name: HARNESS.ITEM })
+  const ok = [byLink, byId, byName].every((result) => mcpText(result) === HARNESS.PASSWORD)
+  if (ok) pass('1 a permitted agent reads the value through the link, the bare id and the name')
+  else fail('1 permitted agent', JSON.stringify({ link: mcpText(byLink), id: mcpText(byId), name: mcpText(byName) }).slice(0, 240))
+
+  // get_credential accepts the same references.
+  const credential = await mcpCall(env, 'get_credential', { name: link })
+  const parsed = JSON.parse(mcpText(credential))
+  if (parsed.password === HARNESS.PASSWORD) pass('1b get_credential accepts the link too')
+  else fail('1b get_credential link', mcpText(credential).slice(0, 200))
+}
+
+// 2. No permission, no value: a link must not behave like a capability.
+{
+  const denied = makeEnv()
+  await seedState(denied, {
+    agents: {
+      [HARNESS.AGENT]: {
+        hash: await tokenHash(),
+        allow: [], groups: [], allowAll: false, write: false, legacy: true, account: HARNESS.ACCT, createdAt: '2024-01-01',
+      },
+    },
+    policies: {},
+  })
+  await putSession(denied)
+  const refused = await mcpCall(denied, 'get_secret', { name: link })
+  const text = mcpText(refused)
+  if (refused.body?.result?.isError === true && !text.includes(HARNESS.PASSWORD)) {
+    pass('2 an agent without permission gets the normal refusal, not the value')
+  } else {
+    fail('2 no-permission link', text.slice(0, 220))
+  }
+}
 
 // 3. An anonymous browser sees the id and the guidance, never the value and
 //    never the name.

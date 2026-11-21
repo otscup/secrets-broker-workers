@@ -3268,6 +3268,21 @@ async function listVault2Items(env, session, dek) {
   })
 }
 
+async function resolveItemReference(env, session, state, raw) {
+  const parsed = parseItemReference(raw)
+  if (parsed.itemId) {
+    const name = await itemNameById(env, session, state, parsed.itemId)
+    return { name: name ?? '', itemId: parsed.itemId, ref: name ? 'link' : '' }
+  }
+  // A bare value is normally a name. Only when no item carries that name do we
+  // try it as an id, so an item literally named like an id keeps working.
+  if (!state?.itemIds?.[parsed.text]) {
+    const name = await itemNameById(env, session, state, parsed.text)
+    if (name) return { name, itemId: parsed.text, ref: 'id' }
+  }
+  return { name: parsed.text, itemId: '', ref: '' }
+}
+
 // A share link points at one item; it grants nothing. Accept the three forms an
 // agent may be handed: a bare id, a full link, or the name it always used.
 function parseItemReference(raw) {
@@ -11078,8 +11093,12 @@ const TOOL_META = {
           }
           if (name === 'get_secret') {
             if (env.MCP_ALLOW_READ !== '1') return result(text('get_secret is disabled; set MCP_ALLOW_READ=1 to expose values', true))
-            const secretName = argName()
-            if (!secretName) return result(text('name is required', true))
+            // A link or a bare id is resolved back to the item name, so grants,
+            // capabilities and connection scope are checked exactly as they are
+            // for a name. The link itself never widens access.
+            const reference = await resolveItemReference(env, session, resolved.state, argName())
+            if (!reference.name) return result(text('item not found: ' + reference.itemId, true))
+            const secretName = reference.name
             const access = await agentAccess(env, { session, agentName: resolved.name, agent: resolved.agent, state: resolved.state, name: secretName, origin: url.origin, ctx, connection: admission.record })
             if (access.status === 'pending') {
               await recordGeoEvent(env, request, ctx, { agent: resolved.name, kind: resolved.agent.oauth ? 'oauth' : 'token', action: 'secret.read', ok: false })
@@ -11104,8 +11123,9 @@ const TOOL_META = {
           }
           if (name === 'get_credential') {
             if (env.MCP_ALLOW_READ !== '1') return result(text('get_credential is disabled; set MCP_ALLOW_READ=1', true))
-            const secretName = argName()
-            if (!secretName) return result(text('name is required', true))
+            const reference = await resolveItemReference(env, session, resolved.state, argName())
+            if (!reference.name) return result(text('item not found: ' + reference.itemId, true))
+            const secretName = reference.name
             const access = await agentAccess(env, { session, agentName: resolved.name, agent: resolved.agent, state: resolved.state, name: secretName, origin: url.origin, ctx, connection: admission.record })
             const credKind = resolved.agent.oauth ? 'oauth' : 'token'
             if (access.status === 'pending') {
