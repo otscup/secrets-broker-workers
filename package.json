@@ -156,7 +156,7 @@
     "prepublishOnly": "node scripts/check-pack.mjs && npm run test:cli && npm run test:backup && npm run test:backup-scheduler && npm run test:release && npm run test:update && npm run test:exec && npm run test:guard && npm run test:cache && npm run test:offline && npm run test:devkey && npm run test:daemon && npm run test:v2-cli"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "^2.12.4",
+    "@tauri-apps/cli": "^2.13.0",
     "esbuild": "^0.28.2",
     "miniflare": "^4.20260730.0",
     "playwright": "^1.49.1",
