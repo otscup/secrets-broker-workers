@@ -166,7 +166,7 @@ jobs:
       # Stable is enough for --headless=new --dump-dom and avoids version drift.
       - name: Set up Chrome
         id: setup-chrome
-        uses: browser-actions/setup-chrome@v1
+        uses: browser-actions/setup-chrome@v2
         with:
           chrome-version: stable
       # Publish the resolved binary through $GITHUB_ENV so every later step sees
